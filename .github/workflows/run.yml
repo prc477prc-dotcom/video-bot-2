@@ -5,6 +5,12 @@ on:
       urls:
         description: 'Video links'
         required: true
+      folder:
+        description: 'Target folder or subfolder'
+        required: false
+        default: 'General'
+permissions:
+  contents: write
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -15,8 +21,9 @@ jobs:
           python-version: '3.11'
       - run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install yt-dlp huggingface_hub requests
+          pip install yt-dlp
       - env:
           VIDEO_URLS: ${{ github.event.inputs.urls }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          VIDEO_FOLDER: ${{ github.event.inputs.folder }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python bot.py
