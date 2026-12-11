@@ -3,27 +3,32 @@ on:
   workflow_dispatch:
     inputs:
       urls:
-        description: 'Video links'
-        required: true
+        description: 'Video or Webpage URLs'
+        required: false
+        default: ''
       folder:
-        description: 'Target folder or subfolder'
+        description: 'Target Folder'
         required: false
         default: 'General'
-permissions:
-  contents: write
+
 jobs:
-  run:
+  build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: |
-          sudo apt-get update && sudo apt-get install -y ffmpeg
-          pip install yt-dlp
-      - env:
-          VIDEO_URLS: ${{ github.event.inputs.urls }}
-          VIDEO_FOLDER: ${{ github.event.inputs.folder }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install FFmpeg & Python packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          pip install yt-dlp requests
+      - name: Run Bot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_URLS: ${{ github.event.inputs.urls }}
+          INPUT_FOLDER: ${{ github.event.inputs.folder }}
         run: python bot.py
