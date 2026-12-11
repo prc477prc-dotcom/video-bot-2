@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import base64
 import subprocess
 import urllib.parse
 import requests
@@ -32,6 +33,27 @@ def upload_asset(release_id, filepath, name, content_type="video/mp4"):
             headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": content_type},
             data=f,
         )
+
+
+def load_repo_index(existing_assets):
+    r = requests.get(f"https://api.github.com/repos/{REPO}/contents/videos.json", headers=HEADERS)
+    if r.status_code == 200:
+        data = r.json()
+        raw = base64.b64decode(data["content"]).decode("utf-8")
+        return json.loads(raw), data["sha"]
+    if "videos.json" in existing_assets:
+        dl = requests.get(f"https://github.com/{REPO}/releases/download/vault/videos.json?t={int(time.time())}")
+        if dl.ok:
+            return dl.json(), None
+    return [], None
+
+
+def save_repo_index(videos_list, sha=None):
+    encoded = base64.b64encode(json.dumps(videos_list, indent=2).encode("utf-8")).decode("utf-8")
+    payload = {"message": "Update videos.json", "content": encoded}
+    if sha:
+        payload["sha"] = sha
+    requests.put(f"https://api.github.com/repos/{REPO}/contents/videos.json", headers=HEADERS, json=payload)
 
 
 def make_thumbnail(video_path, jpg_path):
@@ -67,16 +89,9 @@ def find_video_urls_on_page(page_url):
 release = get_or_create_release()
 rel_id = release["id"]
 existing_assets = {a["name"]: a["id"] for a in release.get("assets", [])}
+videos, index_sha = load_repo_index(existing_assets)
+changed = index_sha is None and len(videos) > 0
 
-videos = []
-if "videos.json" in existing_assets:
-    dl = requests.get(f"https://github.com/{REPO}/releases/download/vault/videos.json?t={int(time.time())}")
-    if dl.ok:
-        videos = dl.json()
-
-changed = False
-
-# Backfill thumbnails for any existing videos missing a .jpg on GitHub
 for v in videos:
     v_file = v.get("file", "")
     t_file = os.path.splitext(v_file)[0] + ".jpg"
@@ -102,7 +117,7 @@ known_sources = {v.get("source_url") for v in videos if v.get("source_url")}
 known_titles = {v.get("title") for v in videos if v.get("title")}
 
 ydl_opts = {
-    "format": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best",
+    "format": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best",
     "merge_output_format": "mp4",
     "outtmpl": "dl_%(id)s.%(ext)s",
     "quiet": True,
@@ -155,12 +170,5 @@ for raw_url in URLS:
             break
 
 if changed:
-    with open("videos.json", "w", encoding="utf-8") as f:
-        json.dump(videos, f, indent=2)
-    if "videos.json" in existing_assets:
-        requests.delete(
-            f"https://api.github.com/repos/{REPO}/releases/assets/{existing_assets['videos.json']}",
-            headers=HEADERS,
-        )
-    upload_asset(rel_id, "videos.json", "videos.json", "application/json")
-    print("Updated videos.json with thumbnails and new videos.")
+    save_repo_index(videos, index_sha)
+    print("Saved videos.json to repository root.")
