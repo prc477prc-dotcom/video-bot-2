@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import subprocess
 import urllib.parse
 import requests
 import yt_dlp
@@ -33,6 +34,21 @@ def upload_asset(release_id, filepath, name, content_type="video/mp4"):
         )
 
 
+def make_thumbnail(video_path, jpg_path):
+    subprocess.run(
+        ["ffmpeg", "-y", "-ss", "00:00:02", "-i", video_path, "-vframes", "1", "-q:v", "4", "-vf", "scale=480:-1", jpg_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if not os.path.exists(jpg_path):
+        subprocess.run(
+            ["ffmpeg", "-y", "-ss", "00:00:00", "-i", video_path, "-vframes", "1", "-q:v", "4", "-vf", "scale=480:-1", jpg_path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    return os.path.exists(jpg_path)
+
+
 def find_video_urls_on_page(page_url):
     found = [page_url]
     try:
@@ -58,6 +74,30 @@ if "videos.json" in existing_assets:
     if dl.ok:
         videos = dl.json()
 
+changed = False
+
+# Backfill thumbnails for any existing videos missing a .jpg on GitHub
+for v in videos:
+    v_file = v.get("file", "")
+    t_file = os.path.splitext(v_file)[0] + ".jpg"
+    if v_file and t_file not in existing_assets:
+        vid_url = f"https://github.com/{REPO}/releases/download/vault/{v_file}"
+        r = requests.get(vid_url, stream=True)
+        if r.ok:
+            with open(v_file, "wb") as f:
+                for chunk in r.iter_content(chunk_size=65536):
+                    f.write(chunk)
+            if make_thumbnail(v_file, t_file):
+                upload_asset(rel_id, t_file, t_file, "image/jpeg")
+                v["thumb"] = t_file
+                existing_assets[t_file] = 1
+                changed = True
+                os.remove(t_file)
+            os.remove(v_file)
+    elif t_file in existing_assets and not v.get("thumb"):
+        v["thumb"] = t_file
+        changed = True
+
 known_sources = {v.get("source_url") for v in videos if v.get("source_url")}
 known_titles = {v.get("title") for v in videos if v.get("title")}
 
@@ -70,10 +110,8 @@ ydl_opts = {
     "ignoreerrors": True,
 }
 
-new_count = 0
 for raw_url in URLS:
     if raw_url in known_sources:
-        print(f"Skipping already saved URL: {raw_url}")
         continue
 
     candidates = find_video_urls_on_page(raw_url)
@@ -88,28 +126,35 @@ for raw_url in URLS:
                     continue
                 title = entry.get("title", "Saved Video")
                 if title in known_titles:
-                    print(f"Skipping duplicate title: {title}")
                     continue
                 fname = ydl.prepare_filename(entry)
                 mp4_name = os.path.splitext(fname)[0] + ".mp4"
                 local_file = mp4_name if os.path.exists(mp4_name) else fname
                 if os.path.exists(local_file):
-                    asset_name = f"vid_{int(time.time())}_{entry.get('id', 'file')}.mp4"
+                    base_id = f"vid_{int(time.time())}_{entry.get('id', 'file')}"
+                    asset_name = f"{base_id}.mp4"
+                    thumb_name = f"{base_id}.jpg"
                     if asset_name not in existing_assets:
-                        upload_asset(rel_id, local_file, asset_name)
+                        upload_asset(rel_id, local_file, asset_name, "video/mp4")
+                        thumb_saved = ""
+                        if make_thumbnail(local_file, thumb_name):
+                            upload_asset(rel_id, thumb_name, thumb_name, "image/jpeg")
+                            thumb_saved = thumb_name
+                            os.remove(thumb_name)
                         videos.insert(0, {
                             "title": title,
                             "file": asset_name,
+                            "thumb": thumb_saved,
                             "folder": FOLDER,
                             "source_url": raw_url,
                         })
                         known_sources.add(raw_url)
                         known_titles.add(title)
-                        new_count += 1
+                        changed = True
                     os.remove(local_file)
             break
 
-if new_count > 0:
+if changed:
     with open("videos.json", "w", encoding="utf-8") as f:
         json.dump(videos, f, indent=2)
     if "videos.json" in existing_assets:
@@ -118,6 +163,4 @@ if new_count > 0:
             headers=HEADERS,
         )
     upload_asset(rel_id, "videos.json", "videos.json", "application/json")
-    print(f"Added {new_count} new videos.")
-else:
-    print("No new videos to add.")
+    print("Updated videos.json with thumbnails and new videos.")
